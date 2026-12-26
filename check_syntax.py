@@ -28,7 +28,6 @@ files = [
     'components/status_bar.py',
     'components/macro_views.py',
     'components/asset_views.py',
-    'components/briefing_strip.py',
     'components/interview_practice.py',
     'components/topic_views.py',
     'components/view_deck.py',

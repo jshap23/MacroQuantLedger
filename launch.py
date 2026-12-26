@@ -30,14 +30,14 @@ LOG_FILE = ROOT / "data" / "logs" / "mqledger.log"
 PORT = int(os.environ.get("MQLEDGER_PORT", "8080"))
 HOST = os.environ.get("MQLEDGER_HOST", "127.0.0.1")
 URL = f"http://{HOST}:{PORT}"
-DECK_CHOICES = ("all", "stale", "shaky", "core")
+DECK_CHOICES = ("all", "stale", "shaky", "core", "quick")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Launch MacroQuant Ledger.")
     parser.add_argument(
         "--deck", nargs="?", const="all", choices=DECK_CHOICES, default=None,
-        help="open straight into My Views > Flip through (all, stale, shaky, or core)",
+        help="open straight into My Views > Flip through (all, stale, shaky, core, or quick)",
     )
     return parser.parse_args(argv)
 

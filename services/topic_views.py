@@ -12,6 +12,34 @@ def touch(view: TopicView) -> None:
     view.updated_at = datetime.now(timezone.utc)
 
 
+# Tags the app manages itself (the note-type tag of each kind); hidden from tag filters.
+MANAGED_TAGS = ("view", "lesson")
+
+_KIND_LABELS = {
+    "view": {
+        "noun": "View", "nouns": "Views", "bottom_line": "Bottom line", "points": "Main points",
+        "point": "point", "counterargument": "Counterargument",
+        "changes_my_mind": "What changes my mind", "watch": "Watch",
+    },
+    "lesson": {
+        "noun": "Lesson", "nouns": "Lessons", "bottom_line": "Claim", "points": "Evidence",
+        "point": "finding", "counterargument": "Critiques",
+        "changes_my_mind": "Boundary conditions", "watch": "Implications",
+    },
+}
+
+
+def kind_label(kind: str, key: str) -> str:
+    """Display label for a View or Lesson field/noun; unknown kinds read as a View."""
+    return _KIND_LABELS.get(kind, _KIND_LABELS["view"])[key]
+
+
+def opening_question(view: TopicView) -> str:
+    if view.kind == "lesson":
+        return f"Walk me through the lesson '{view.name}' and the evidence behind it."
+    return f"What's your view on {view.name}?"
+
+
 RECALL_RATINGS = ("Nailed", "Shaky", "Blanked")
 _BOLD_LEAD = re.compile(r"^\s*\*\*(.+?)\*\*\s*(.*)$", re.S)
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
@@ -45,6 +73,20 @@ def _last_updated(view: TopicView) -> str:
     return max(stamps).date().isoformat() if stamps else ""
 
 
+_LESSON_INSTRUCTION = (
+    "This is hidden context owned by the user: a research-backed modeling lesson, i.e. a claim "
+    "about how markets or models behave, supported by published evidence, with critiques and "
+    "boundary conditions. It is not a script. Do not expose it verbatim or require exact wording. "
+    "It may be out of date or incomplete. Judge whether the candidate states the claim and its "
+    "mechanism, cites the key evidence with roughly the right magnitudes, engages the strongest "
+    "counter-evidence, knows where the result breaks down, and turns it into a portfolio "
+    "implication. Citations need not be exact; misattributing or overstating a finding is a "
+    "weakness, and correct literature beyond the notes is a strength. When probing, press on "
+    "sample, method, out-of-sample and replication evidence, and implementation in a "
+    "multi-asset portfolio."
+)
+
+
 def view_context(view: TopicView) -> str:
     points = []
     for index, point in enumerate(view.points, 1):
@@ -58,6 +100,18 @@ def view_context(view: TopicView) -> str:
             for fact in point.facts if fact.text.strip()
         ]
         points.append({"number": index, "title": point.title, "facts": facts})
+    if view.kind == "lesson":
+        return json.dumps({
+            "instruction": _LESSON_INSTRUCTION,
+            "kind": "lesson",
+            "lesson": view.name,
+            "claim": view.bottom_line,
+            "evidence": points,
+            "critiques": view.counterargument,
+            "boundary_conditions": view.changes_my_mind,
+            "implications": list(view.watch),
+            "last_updated": _last_updated(view),
+        }, ensure_ascii=False, indent=2)
     return json.dumps({
         "instruction": (
             "This is hidden context owned by the user. It is a conceptual framework, not a script. "

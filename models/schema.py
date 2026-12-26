@@ -20,7 +20,7 @@ class MacroView(BaseModel):
 class AssetView(BaseModel):
     id: str
     name: str
-    group: str                   # "l1" | "equities" | "fixed_income"
+    group: str                   # a key of ASSET_GROUPS
     direction: str = "No View"   # Bullish | Neutral | Bearish | No View
     conviction: str = "—"        # High | Medium | Low | —
     note: str = ""
@@ -94,6 +94,10 @@ class TopicView(BaseModel):
     """Structured mental framework; deliberately not an opaque note blob."""
     id: str = Field(default_factory=_uuid)
     name: str = "Untitled View"
+    # "lesson" reuses the View structure for research-backed modeling lessons:
+    # claim (bottom_line), evidence (points), critiques (counterargument),
+    # boundary conditions (changes_my_mind), and implications (watch).
+    kind: Literal["view", "lesson"] = "view"
     bottom_line: str = ""
     points: list[ViewPoint] = Field(
         default_factory=lambda: [ViewPoint(), ViewPoint(), ViewPoint()]
@@ -156,6 +160,24 @@ DEFAULT_ASSET_VIEWS = [
     AssetView(id="fi_lev",    name="Leveraged Credit", group="fixed_income"),
     AssetView(id="fi_global", name="Global Bonds",    group="fixed_income"),
     AssetView(id="fi_em",     name="EM Debt",         group="fixed_income"),
+    # Commodities
+    AssetView(id="cm_broad",  name="Broad Commodities", group="commodities"),
+    AssetView(id="cm_gold",   name="Gold",            group="commodities"),
+    AssetView(id="cm_energy", name="Energy",          group="commodities"),
+    AssetView(id="cm_metals", name="Industrial Metals", group="commodities"),
+    # Liquid Alternatives
+    AssetView(id="alt_mf",    name="Managed Futures", group="liquid_alts"),
+    AssetView(id="alt_multi", name="Multi-Strategy",  group="liquid_alts"),
+    AssetView(id="alt_merger",name="Merger Arbitrage", group="liquid_alts"),
+]
+
+# (group key, display label) in display order.
+ASSET_GROUPS = [
+    ("l1", "Level 1 — Cross-Asset"),
+    ("equities", "Equities"),
+    ("fixed_income", "Fixed Income"),
+    ("commodities", "Commodities"),
+    ("liquid_alts", "Liquid Alts"),
 ]
 
 

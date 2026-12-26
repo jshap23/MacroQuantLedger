@@ -23,8 +23,8 @@ OPENCODE_GO_MODEL_DEFAULT = "deepseek-v4.1-flash"
 # only a default selection — the model stays user-selectable per session so a
 # more thoughtful model can be chosen on demand. Bump these (or set
 # INTERVIEW_GRADER_MODEL) when the preferred grader changes.
-INTERVIEW_GRADER_MODEL_OPENROUTER_DEFAULT = "z-ai/glm-5.3"
-INTERVIEW_GRADER_MODEL_OPENCODE_GO_DEFAULT = "glm-5.3"
+INTERVIEW_GRADER_MODEL_OPENROUTER_DEFAULT = "z-ai/glm-5.4"
+INTERVIEW_GRADER_MODEL_OPENCODE_GO_DEFAULT = "glm-5.4"
 
 # Practice "Check facts" is an advisory, click-gated web check of a Say it answer.
 # It always goes through OpenRouter's openrouter:web_search server tool, using the

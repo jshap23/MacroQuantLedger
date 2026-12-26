@@ -1,19 +1,19 @@
 """Living rolodex for developing, arranging, and practicing structured Views."""
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 
 from nicegui import run, ui
 
 from models.schema import AppState, TopicView, ViewFact, ViewPoint
-from components.briefing_strip import render_briefing_strip
 from components.view_deck import (
     confirm_view, confirmed_label, current_levels, freshness_color, inject_deck_css,
     current_streak, level_pips, open_deck_picker, recall_suffix, render_deck, start_deck,
 )
-from services.topic_views import touch
+from services.topic_views import MANAGED_TAGS, kind_label, touch
 from components.undo_toast import inject_undo_css, show_undo
-from services.view_progress import deck_for_link, note_activity
+from services.view_progress import deck_for_link, note_activity, quick_round
 from storage.persistence import save_state
 from storage.topic_view_sync import apply_sync_plan, plan_sync, sync_is_enabled
 from storage.user_settings import obsidian_views_folder
@@ -76,16 +76,23 @@ def _when(value: datetime | None) -> str:
     return "Today" if days == 0 else f"{days}d ago"
 
 
+# A None label means the field's label depends on the kind (View vs Lesson).
 _DRAFT_FIELDS = (
     ("name", "Title"),
     ("status", "Status"),
     ("priority", "Priority"),
     ("tags", "Tags"),
-    ("bottom_line", "Bottom line"),
-    ("points", "Points"),
-    ("counterargument", "Counterargument"),
-    ("changes_my_mind", "What changes my mind"),
+    ("bottom_line", None),
+    ("points", None),
+    ("counterargument", None),
+    ("changes_my_mind", None),
+    ("watch", None),
 )
+
+_KIND_TAGLINES = {
+    "view": "A finite set of arguments you can retrieve and defend.",
+    "lesson": "Research-backed modeling lessons you can explain, cite, and defend.",
+}
 
 
 def _draft_for(local: dict, view: TopicView) -> TopicView:
@@ -99,7 +106,11 @@ def _draft_for(local: dict, view: TopicView) -> TopicView:
 
 
 def _changed_fields(draft: TopicView, view: TopicView) -> list[str]:
-    return [label for field, label in _DRAFT_FIELDS if getattr(draft, field) != getattr(view, field)]
+    return [
+        label or kind_label(view.kind, field)
+        for field, label in _DRAFT_FIELDS
+        if getattr(draft, field) != getattr(view, field)
+    ]
 
 
 def _is_dirty(local: dict, view: TopicView) -> bool:
@@ -117,7 +128,7 @@ def render_topic_views(state: AppState, save_indicator, practice_view, open_brid
     inject_deck_css()
     inject_undo_css()
     local = {"selected": None, "show_archived": False, "tag_filter": set(), "sort": "manual",
-             "draft_id": None, "draft": None, "deck": None}
+             "draft_id": None, "draft": None, "deck": None, "kind": "view"}
     root = ui.element("div").classes("tv-shell")
 
     def persist(view: TopicView | None = None) -> None:
@@ -132,6 +143,10 @@ def render_topic_views(state: AppState, save_indicator, practice_view, open_brid
         with root:
             view = next((item for item in state.topic_views if item.id == local["selected"]), None)
             if view:
+                # Returning from the editor lands on the list of the same kind.
+                if local["kind"] != view.kind:
+                    local["kind"] = view.kind
+                    local["tag_filter"].clear()
                 _detail(view, state, local, persist, refresh, practice_view)
             elif local.get("deck"):
                 render_deck(state, local, persist, refresh)
@@ -142,7 +157,9 @@ def render_topic_views(state: AppState, save_indicator, practice_view, open_brid
         open_bridge["open"] = lambda view_id: (local.update(selected=view_id, deck=None), refresh())
 
     if initial_deck:
-        picked, order = deck_for_link([v for v in state.topic_views if not v.archived], initial_deck)
+        picked, order = deck_for_link(
+            [v for v in state.topic_views if not v.archived and v.kind == "view"], initial_deck
+        )
         if picked:
             start_deck(local, picked, order)
         else:
@@ -206,7 +223,23 @@ def _sync_review_dialog(state: AppState, persist, refresh) -> None:
         ui.label("REVIEW SYNC").classes("section-header")
         ui.label("Nothing is written until you apply. Pick a side for each difference; leave both off to skip it.").classes("tv-meta")
 
-        count_lbl = ui.label("0 selected").classes("tv-meta")
+        toggles: dict[str, tuple] = {}
+
+        def take_one_sided() -> None:
+            """Pick the only changed side for every difference; conflicts stay for you."""
+            for d in plan.decisions:
+                side = {"IMPORT": "vault", "CREATE": "vault", "EXPORT": "app"}.get(d.action)
+                toggle, options = toggles.get(d.key, (None, {}))
+                if side in options:
+                    toggle.value = side
+
+        with ui.row().style("width:100%;justify-content:space-between;align-items:center;gap:.5rem"):
+            count_lbl = ui.label("0 selected").classes("tv-meta")
+            one_sided = sum(d.action in ("IMPORT", "CREATE", "EXPORT") for d in plan.decisions)
+            if one_sided:
+                ui.button(f"Take all one-sided changes ({one_sided})", icon="done_all", on_click=take_one_sided).props(
+                    "flat dense no-caps"
+                ).tooltip("Changed in only one place: take that side. Anything changed in both stays for you to decide.")
         rows = ui.element("div").style("width:100%;max-height:56vh;overflow:auto;padding-right:.2rem")
 
         async def apply_selected():
@@ -264,8 +297,11 @@ def _sync_review_dialog(state: AppState, persist, refresh) -> None:
                     vault_side = f"OBSIDIAN · {d.vault_points} pts · {_when(d.vault_updated_at)}"
                     ui.label(vault_side).classes("tv-diff-side")
                     ui.label(d.vault_bottom_line or "—").classes("tv-diff-text")
-                options = {"app": "Use App"}
-                if d.action != "CREATE" and d.detail != "Note missing in Obsidian":
+                # "Use App" needs an app View (CREATE has none); "Use Obsidian" needs a note.
+                options = {}
+                if d.action != "CREATE":
+                    options["app"] = "Use App"
+                if d.detail != "Note missing in Obsidian":
                     options["vault"] = "Use Obsidian"
 
                 def on_pick(e, k=d.key):
@@ -275,7 +311,8 @@ def _sync_review_dialog(state: AppState, persist, refresh) -> None:
                         choices.pop(k, None)
                     update_count()
 
-                ui.toggle(options, value=choices.get(d.key), on_change=on_pick).props("dense no-caps clearable spread").classes("tv-toggle-side")
+                toggle = ui.toggle(options, value=choices.get(d.key), on_change=on_pick).props("dense no-caps clearable spread").classes("tv-toggle-side")
+                toggles[d.key] = (toggle, options)
 
         with rows:
             ordered = sorted(plan.decisions, key=lambda d: d.action != "CONFLICT")
@@ -319,7 +356,10 @@ def _sort_views(views: list[TopicView], mode: str) -> list[TopicView]:
 
 
 def _tag_filter_bar(state: AppState, local: dict, refresh) -> None:
-    all_tags = sorted({tag for view in state.topic_views for tag in view.tags if tag != "view"})
+    all_tags = sorted({
+        tag for view in state.topic_views if view.kind == local["kind"]
+        for tag in view.tags if tag not in MANAGED_TAGS
+    })
     selected = local["tag_filter"]
     with ui.row().style("width:100%;align-items:center;gap:.4rem;flex-wrap:wrap;margin:.75rem 0 .25rem"):
         if all_tags:
@@ -345,25 +385,46 @@ def _toggle_tag_filter(local: dict, tag: str, refresh) -> None:
     refresh()
 
 
+def _set_kind(local: dict, kind: str | None, refresh) -> None:
+    if not kind or kind == local["kind"]:
+        return
+    local["kind"] = kind
+    local["tag_filter"].clear()
+    refresh()
+
+
+def _quick_round(local: dict, views: list[TopicView], refresh) -> None:
+    picked = quick_round(views)
+    if not picked:
+        ui.notify("Nothing to flip through yet.", type="info")
+        return
+    start_deck(local, picked)
+    refresh()
+
+
 def _overview(state: AppState, local: dict, persist, refresh, save_indicator) -> None:
     deck_source: list[TopicView] = []
-    # Top of Mind lives at the top of My Views; it saves through the app-level
-    # save_indicator so the save status and staleness label behave as on Today.
-    render_briefing_strip(state, save_indicator, compact=True)
-
+    kind = local["kind"]
+    nouns = kind_label(kind, "nouns")
     with ui.row().style("width:100%;justify-content:space-between;align-items:flex-start;gap:.75rem;flex-wrap:wrap"):
         with ui.column().style("gap:.15rem"):
-            ui.label("MY VIEWS").classes("section-header")
-            ui.label("A finite set of arguments you can retrieve and defend.").style("font-size:1.05rem;font-weight:700")
+            ui.label("MY VIEWS" if kind == "view" else "LESSONS").classes("section-header")
+            ui.label(_KIND_TAGLINES[kind]).style("font-size:1.05rem;font-weight:700")
         with ui.row().style("gap:.5rem;align-items:center"):
+            ui.toggle(
+                {"view": "Views", "lesson": "Lessons"}, value=kind,
+                on_change=lambda e: _set_kind(local, e.value, refresh),
+            ).props("dense no-caps").classes("tv-toggle-side")
+            ui.button("Quick round", icon="bolt", on_click=lambda: _quick_round(local, deck_source, refresh)).props("flat no-caps").tooltip(
+                f"About five minutes: up to 5 {nouns}, last rated Shaky or Blanked first, then the stalest")
             ui.button("Flip through", icon="style", on_click=lambda: open_deck_picker(local, deck_source, refresh)).props("flat no-caps").tooltip(
-                "Step through your Views one at a time: confirm, quick-edit, or say one out loud")
-            ui.button("New Topic", icon="add", on_click=lambda: _new_dialog(state, local, persist, refresh)).classes("submit-btn")
+                f"Step through your {nouns} one at a time: confirm, quick-edit, or say one out loud")
+            ui.button("New Topic" if kind == "view" else "New Lesson", icon="add", on_click=lambda: _new_dialog(state, local, persist, refresh)).classes("submit-btn")
 
     _sync_bar(state, local, persist, refresh)
     _tag_filter_bar(state, local, refresh)
 
-    active = [view for view in state.topic_views if not view.archived]
+    active = [view for view in state.topic_views if not view.archived and view.kind == kind]
     # "Needs Attention" is intentionally user-controlled: marking a topic Core
     # is the sole way to place it here. Readiness and practice history remain
     # visible metadata, but do not silently determine this section.
@@ -382,8 +443,15 @@ def _overview(state: AppState, local: dict, persist, refresh, save_indicator) ->
     if not active:
         with ui.element("div").classes("tv-empty").style("margin-top:1rem"):
             if selected_tags:
-                ui.label("No Views match the selected tags.").style("font-weight:700")
+                ui.label(f"No {nouns} match the selected tags.").style("font-weight:700")
                 ui.button("Clear filters", icon="close", on_click=lambda _: (selected_tags.clear(), refresh())).classes("cancel-btn").style("margin-top:.5rem")
+            elif kind == "lesson":
+                ui.label("Build your first Lesson.").style("font-weight:700")
+                ui.label(
+                    "A research-backed claim, the evidence for it, the strongest critiques, and where it breaks down. "
+                    "Lessons sync to your Obsidian Views folder as notes with kind: lesson."
+                ).classes("tv-meta").style("margin:.35rem 0 .8rem")
+                ui.button("New Lesson", icon="add", on_click=lambda: _new_dialog(state, local, persist, refresh)).classes("submit-btn")
             else:
                 ui.label("Build your first View from a blank topic.").style("font-weight:700")
                 ui.label("No fabricated content—your thinking stays yours.").classes("tv-meta").style("margin:.35rem 0 .8rem")
@@ -391,18 +459,18 @@ def _overview(state: AppState, local: dict, persist, refresh, save_indicator) ->
         return
     rehearsed = sum(1 for lv in current_levels(active).values() if lv.level >= 3)
     streak = current_streak(state)
-    progress = f"{rehearsed} of {len(active)} Views rehearsed or better"
+    progress = f"{rehearsed} of {len(active)} {nouns} rehearsed or better"
     if streak >= 2:
         progress += f" · {streak}-week streak"
     ui.label(progress).classes("tv-meta").style("margin-top:.9rem").tooltip(
         "The streak counts consecutive weeks with at least one rep, confirmation, or edit")
     if needs:
         ui.label("NEEDS ATTENTION").classes("section-header").style("margin:1.25rem 0 .55rem")
-        ui.label("Core Views you have chosen to keep front and center.").classes("tv-meta").style("margin-bottom:.55rem")
+        ui.label(f"Core {nouns} you have chosen to keep front and center.").classes("tv-meta").style("margin-bottom:.55rem")
         _cards(needs[:6], state, local, persist, refresh)
-    ui.label("ALL ACTIVE VIEWS").classes("section-header").style("margin:1.25rem 0 .55rem")
+    ui.label(f"ALL ACTIVE {nouns.upper()}").classes("section-header").style("margin:1.25rem 0 .55rem")
     _cards(active, state, local, persist, refresh)
-    archived = [view for view in state.topic_views if view.archived]
+    archived = [view for view in state.topic_views if view.archived and view.kind == kind]
     if archived:
         if sort_mode != "manual":
             archived = _sort_views(archived, sort_mode)
@@ -434,12 +502,12 @@ def _cards(views, state, local, persist, refresh) -> None:
                 with ui.row().style("width:100%;justify-content:space-between;align-items:center;gap:.5rem"):
                     ui.label(view.name).classes("tv-name")
                     ui.label(view.priority).classes("tv-pill")
-                ui.label(view.bottom_line or "Bottom line not developed yet.").classes("tv-bottom")
-                ui.label(f"{len(view.points)} points · Practiced {_when(view.practice.last_practiced)} · {view.status}").classes("tv-meta")
+                ui.label(view.bottom_line or f"{kind_label(view.kind, 'bottom_line')} not developed yet.").classes("tv-bottom")
+                ui.label(f"{len(view.points)} {kind_label(view.kind, 'point')}s · Practiced {_when(view.practice.last_practiced)} · {view.status}").classes("tv-meta")
                 with ui.row().style("width:100%;justify-content:space-between;align-items:center;margin-top:.3rem"):
                     level_pips(levels[view.id])
                     ui.label(confirmed_label(view) + recall_suffix(view)).classes("tv-meta")
-                visible_tags = [tag for tag in view.tags if tag != "view"]
+                visible_tags = [tag for tag in view.tags if tag not in MANAGED_TAGS]
                 if visible_tags:
                     with ui.row().style("gap:.25rem;flex-wrap:wrap;margin-top:.35rem"):
                         for tag in visible_tags:
@@ -471,14 +539,17 @@ def _cards(views, state, local, persist, refresh) -> None:
 
 
 def _new_dialog(state, local, persist, refresh) -> None:
+    kind = local["kind"]
     with ui.dialog() as dialog, ui.card().classes("tv-section").style("min-width:min(430px,92vw)"):
-        ui.label("NEW VIEW").classes("section-header")
-        name = ui.input(placeholder="Topic name").classes("w-full dark-input")
+        ui.label("NEW VIEW" if kind == "view" else "NEW LESSON").classes("section-header")
+        name = ui.input(
+            placeholder="Topic name" if kind == "view" else "Lesson title, e.g. Momentum crashes in rebounds"
+        ).classes("w-full dark-input")
         def create():
             clean = (name.value or "").strip()
             if not clean:
-                ui.notify("Name the topic first.", type="warning"); return
-            view = TopicView(name=clean)
+                ui.notify("Name the topic first." if kind == "view" else "Title the lesson first.", type="warning"); return
+            view = TopicView(name=clean, kind=kind, tags=["lesson"] if kind == "lesson" else [])
             state.topic_views.append(view); persist(); local["selected"] = view.id; dialog.close(); refresh()
         with ui.row().style("justify-content:flex-end;gap:.5rem"):
             ui.button("Cancel", on_click=dialog.close).classes("cancel-btn")
@@ -489,7 +560,7 @@ def _new_dialog(state, local, persist, refresh) -> None:
 def _restore(view, persist, refresh):
     view.archived = False
     persist(view)
-    ui.notify(f"'{view.name}' restored to active Views.", type="positive")
+    ui.notify(f"'{view.name}' restored to active {kind_label(view.kind, 'nouns')}.", type="positive")
     refresh()
 
 
@@ -497,8 +568,9 @@ def _archive_dialog(view, local, persist, refresh):
     with ui.dialog() as dialog, ui.card().classes("tv-section"):
         ui.label(f"Archive '{view.name}'?").style("font-weight:700")
         ui.label(
-            "It moves to the Archived list at the bottom of My Views. The note stays in your "
-            "Obsidian vault (archived: true) and practice history is kept. You can restore it anytime."
+            f"It moves to the Archived list at the bottom of {'My Views' if view.kind == 'view' else 'Lessons'}. "
+            "The note stays in your Obsidian vault (archived: true) and practice history is kept. "
+            "You can restore it anytime."
         ).classes("tv-bottom")
         with ui.row().style("justify-content:flex-end;gap:.5rem"):
             ui.button("Cancel", on_click=dialog.close).classes("cancel-btn")
@@ -517,7 +589,7 @@ def _archive_dialog(view, local, persist, refresh):
 
 
 def _move_topic(state, view, delta):
-    peers = [item for item in state.topic_views if item.archived == view.archived]
+    peers = [item for item in state.topic_views if item.archived == view.archived and item.kind == view.kind]
     index = peers.index(view)
     target = index + delta
     if 0 <= target < len(peers):
@@ -539,7 +611,7 @@ def _delete_dialog(view, state, persist, refresh):
 def _tag_editor(obj: TopicView, refresh) -> None:
     """Removable tag chips plus an input to add normalized tags to the draft."""
     ui.label("TAGS").classes("section-header").style("margin-top:.8rem")
-    visible_tags = [tag for tag in obj.tags if tag != "view"]
+    visible_tags = [tag for tag in obj.tags if tag not in MANAGED_TAGS]
     with ui.row().classes("tv-tag-chips"):
         if not visible_tags:
             ui.label("No tags yet.").classes("tv-meta")
@@ -559,8 +631,8 @@ def _tag_editor(obj: TopicView, refresh) -> None:
             raw = (tag_input.value or "").strip().lower()
             if not raw:
                 return
-            if raw == "view":
-                ui.notify("The 'view' tag is managed automatically and cannot be added manually.", type="warning")
+            if raw in MANAGED_TAGS:
+                ui.notify(f"The '{raw}' tag is managed automatically and cannot be added manually.", type="warning")
                 return
             if raw in obj.tags:
                 ui.notify("Tag already exists.", type="warning")
@@ -573,8 +645,24 @@ def _tag_editor(obj: TopicView, refresh) -> None:
         ui.button("Add", on_click=add_tag).classes("tv-tag-add-btn").props("flat dense no-caps")
 
 
+_LESSON_PLACEHOLDERS = {
+    "bottom_line": "State the lesson in 1–3 sentences: the claim, its mechanism, and the key magnitude.",
+    "points_hint": "One finding per point, headline in **bold**. Put each result's magnitude and citation in a fact, e.g. (Daniel & Moskowitz 2016, JFE).",
+    "counterargument": "Strongest counter-evidence: failed replications, competing explanations, critiques.",
+    "changes_my_mind": "Where does the result not hold? Sample, implementation, or regime caveats; what evidence would overturn it?",
+}
+
+
+def _bullet_lines(text: str) -> list[str]:
+    """One item per non-empty line, dropping a leading '- ' or '* ' bullet marker."""
+    return [re.sub(r"^[-*]\s+", "", line.strip()) for line in (text or "").splitlines() if line.strip()]
+
+
 def _detail(view, state, local, persist, refresh, practice_view) -> None:
     draft = _draft_for(local, view)
+    kind = view.kind
+    lesson = kind == "lesson"
+    noun = kind_label(kind, "noun")
 
     def guarded(action):
         def go():
@@ -585,8 +673,8 @@ def _detail(view, state, local, persist, refresh, practice_view) -> None:
         return go
 
     with ui.row().style("width:100%;justify-content:space-between;align-items:center;gap:.65rem;flex-wrap:wrap"):
-        ui.button("All Views", icon="arrow_back", on_click=guarded(lambda: (local.update(selected=None), refresh()))).classes("cancel-btn")
-        with ui.button("Practice This View", icon="record_voice_over").classes("submit-btn"):
+        ui.button(f"All {kind_label(kind, 'nouns')}", icon="arrow_back", on_click=guarded(lambda: (local.update(selected=None), refresh()))).classes("cancel-btn")
+        with ui.button(f"Practice This {noun}", icon="record_voice_over").classes("submit-btn"):
             with ui.menu():
                 for style in ("Deliver", "Discuss", "Defend"):
                     ui.menu_item(style, on_click=guarded(lambda style=style: practice_view([view.id], style)))
@@ -602,11 +690,12 @@ def _detail(view, state, local, persist, refresh, practice_view) -> None:
         view.counterargument = draft.counterargument.strip()
         view.changes_my_mind = draft.changes_my_mind.strip()
         view.points = draft.points
+        view.watch = list(draft.watch)
         touch(view)
         note_activity(state)
         persist()
         _drop_draft(local)
-        ui.notify("View updated.", type="positive")
+        ui.notify(f"{noun} updated.", type="positive")
         refresh()
 
     def draw_bar():
@@ -639,18 +728,33 @@ def _detail(view, state, local, persist, refresh, practice_view) -> None:
         priority.on_value_change(lambda e: set_field(draft, "priority", e.value))
         ui.label(f"Updated {_when(view.updated_at)} · Practiced {_when(view.practice.last_practiced)} · {view.practice.practice_count} sessions").classes("tv-meta")
     _tag_editor(draft, refresh)
-    ui.label("BOTTOM LINE").classes("section-header").style("margin-top:.8rem")
-    bottom = ui.textarea(value=draft.bottom_line, placeholder="What is my actual view? Keep it to 1–3 sentences.").classes("w-full dark-input tv-edit")
+    ui.label(kind_label(kind, "bottom_line").upper()).classes("section-header").style("margin-top:.8rem")
+    bottom = ui.textarea(
+        value=draft.bottom_line,
+        placeholder=_LESSON_PLACEHOLDERS["bottom_line"] if lesson else "What is my actual view? Keep it to 1–3 sentences.",
+    ).classes("w-full dark-input tv-edit")
     bottom.on("blur", lambda _: set_field(draft, "bottom_line", bottom.value))
 
-    ui.label("MAIN POINTS").classes("section-header").style("margin-top:1rem")
-    ui.label("Aim for 2–4. Use the move controls to shape the spoken sequence.").classes("tv-meta")
+    ui.label(kind_label(kind, "points").upper()).classes("section-header").style("margin-top:1rem")
+    ui.label(
+        _LESSON_PLACEHOLDERS["points_hint"] if lesson else "Aim for 2–4. Use the move controls to shape the spoken sequence."
+    ).classes("tv-meta")
     for index, point in enumerate(draft.points):
-        _point(draft, point, index, draw_bar, refresh)
-    ui.button("Add Main Point", icon="add", on_click=lambda: _add_point(draft, refresh)).classes("cancel-btn").style("margin:.45rem 0 1rem")
+        _point(draft, point, index, draw_bar, refresh, lesson)
+    ui.button("Add Finding" if lesson else "Add Main Point", icon="add", on_click=lambda: _add_point(draft, refresh)).classes("cancel-btn").style("margin:.45rem 0 1rem")
 
-    _long_field("COUNTERARGUMENT", "What is the strongest argument against this view?", draft, "counterargument", set_field)
-    _long_field("WHAT CHANGES MY MIND?", "What evidence or development would materially change your view?", draft, "changes_my_mind", set_field)
+    if lesson:
+        _long_field("CRITIQUES", _LESSON_PLACEHOLDERS["counterargument"], draft, "counterargument", set_field)
+        _long_field("BOUNDARY CONDITIONS", _LESSON_PLACEHOLDERS["changes_my_mind"], draft, "changes_my_mind", set_field)
+        ui.label("IMPLICATIONS").classes("section-header").style("margin-top:1rem")
+        implications = ui.textarea(
+            value="\n".join(draft.watch),
+            placeholder="One per line: what you would do differently in a multi-asset portfolio (signal design, sizing, risk).",
+        ).classes("w-full dark-input tv-edit").props("autogrow")
+        implications.on("blur", lambda _: set_field(draft, "watch", _bullet_lines(implications.value)))
+    else:
+        _long_field("COUNTERARGUMENT", "What is the strongest argument against this view?", draft, "counterargument", set_field)
+        _long_field("WHAT CHANGES MY MIND?", "What evidence or development would materially change your view?", draft, "changes_my_mind", set_field)
     if view.practice.latest_diagnostic:
         with ui.element("div").classes("tv-ai"):
             ui.label("RECENT PRACTICE").classes("section-header")
@@ -663,7 +767,7 @@ def _detail(view, state, local, persist, refresh, practice_view) -> None:
         _archive_dialog(view, local, persist, refresh)
 
     with ui.row().style("margin-top:2.25rem;padding-top:.8rem;border-top:1px solid var(--border);width:100%;justify-content:flex-end"):
-        ui.button("Archive This View…", icon="archive", on_click=ask_archive).props("flat dense no-caps color=negative")
+        ui.button(f"Archive This {noun}…", icon="archive", on_click=ask_archive).props("flat dense no-caps color=negative")
 
 
 def _set(obj, field, value, after=None):
@@ -698,20 +802,24 @@ def _drop_item(items, raw_token, kind, target_id):
     items.insert(items.index(target), source)
 
 
-def _point(holder, point, index, bump, refresh):
+def _point(holder, point, index, bump, refresh, lesson=False):
     with ui.element("div").classes("tv-point") as point_card:
         with ui.element("div").classes("tv-point-head"):
             handle = ui.label("↕").classes("tv-handle").tooltip("Drag to reorder")
             handle.props("draggable=true")
             handle.on("dragstart", js_handler=f'(event) => event.dataTransfer.setData("text/plain", "point:{point.id}")')
-            title = ui.textarea(value=point.title, placeholder=f"Point {index + 1}: concise supporting claim").classes("w-full dark-input").props("autogrow")
+            placeholder = (
+                f"Finding {index + 1}: **headline.** what the research shows" if lesson
+                else f"Point {index + 1}: concise supporting claim"
+            )
+            title = ui.textarea(value=point.title, placeholder=placeholder).classes("w-full dark-input").props("autogrow")
             title.on("blur", lambda _, p=point: _set(p, "title", title.value, bump))
             with ui.row().classes("tv-actions").style("gap:.1rem"):
                 ui.button(icon="keyboard_arrow_up", on_click=lambda _, i=index: (_move(holder.points, i, -1), refresh())).props("flat dense round").set_enabled(index > 0)
                 ui.button(icon="keyboard_arrow_down", on_click=lambda _, i=index: (_move(holder.points, i, 1), refresh())).props("flat dense round").set_enabled(index < len(holder.points)-1)
                 ui.button(icon="delete_outline", on_click=lambda _, p=point: (holder.points.remove(p), refresh())).props("flat dense round color=negative")
         for fact_index, fact in enumerate(point.facts):
-            _fact(point, fact, fact_index, bump, refresh)
+            _fact(point, fact, fact_index, bump, refresh, lesson)
         ui.button("Add supporting fact", icon="add", on_click=lambda _, p=point: (p.facts.append(ViewFact()), refresh())).props("flat dense no-caps").style("margin-left:2rem;color:var(--accent)")
     point_card.on("dragover", js_handler="(event) => event.preventDefault()")
     point_card.on(
@@ -721,13 +829,17 @@ def _point(holder, point, index, bump, refresh):
     )
 
 
-def _fact(point, fact, index, bump, refresh):
+def _fact(point, fact, index, bump, refresh, lesson=False):
     with ui.element("div").classes("tv-fact") as fact_row:
         handle = ui.label("↕").classes("tv-handle").tooltip("Drag to reorder")
         handle.props("draggable=true")
         handle.on("dragstart", js_handler=f'(event) => event.dataTransfer.setData("text/plain", "fact:{fact.id}")')
         with ui.column().style("gap:.15rem;width:100%"):
-            text = ui.textarea(value=fact.text, placeholder="Short supporting fact or subpoint").classes("w-full dark-input").props("autogrow")
+            text = ui.textarea(
+                value=fact.text,
+                placeholder="Specific result and citation, e.g. ... (Author & Author 2016, Journal)" if lesson
+                else "Short supporting fact or subpoint",
+            ).classes("w-full dark-input").props("autogrow")
             text.on("blur", lambda _, f=fact: _set(f, "text", text.value, bump))
             with ui.expansion("Source / date / note (optional)").classes("w-full"):
                 for field, label in (("source", "Source"), ("as_of", "As of"), ("note", "Note")):

@@ -40,12 +40,12 @@ from storage.model_library import (
     scan_model_notes,
 )
 from storage.user_settings import (
-    interview_tts_enabled, interview_tts_model, save_interview_tts_enabled,
-    save_interview_tts_model,
+    interview_tts_enabled, interview_tts_model, practice_pref, save_interview_tts_enabled,
+    save_interview_tts_model, save_practice_pref,
 )
 import config as app_config
 from services.interview_speech import speech_bias_context, speech_runtime_available
-from services.topic_views import views_context
+from services.topic_views import kind_label, opening_question, views_context
 from storage.persistence import load_state, save_state
 
 
@@ -55,6 +55,8 @@ MODE_HELP = {
     "Simulation": "A realistic interview with no coaching until the final postmortem.",
     "Research Defense": "Hostile scrutiny of a thesis, model, project, presentation, or resume claim.",
 }
+
+_VIEW_STYLES = ("Deliver", "Discuss", "Defend")
 
 _MODEL_MODE_LABELS = {
     "explain": "Explain",
@@ -481,7 +483,14 @@ def _render_unfinished(active, state: dict, refresh) -> None:
 
 
 def _render_home(state: dict, refresh, app_state=None) -> None:
-    active_views = [view for view in (app_state.topic_views if app_state else []) if not view.archived]
+    active_views = [
+        view for view in (app_state.topic_views if app_state else [])
+        if not view.archived and view.kind == "view"
+    ]
+    has_lessons = any(
+        not view.archived and view.kind == "lesson"
+        for view in (app_state.topic_views if app_state else [])
+    )
     active = next(
         (s for s in load_database().sessions if s.status == "active" and s.questions), None
     )
@@ -526,6 +535,9 @@ def _render_home(state: dict, refresh, app_state=None) -> None:
         with ui.element("div").classes("interview-card").style("border-color:var(--accent);"):
             ui.label("MY VIEWS").classes("interview-kicker")
             _render_unfinished(active, state, refresh)
+
+    if has_lessons:
+        _render_views_quick_start(state, refresh, app_state, kind="lesson")
 
     _render_quant_review(
         state, refresh, active=active if active_section == "quant" else None,
@@ -629,7 +641,7 @@ async def _start_view_surprise(
     """Pick a random active My View and start a Deliver session on it."""
     active = [
         view for view in (app_state.topic_views if app_state else [])
-        if not view.archived
+        if not view.archived and view.kind == "view"
     ]
     if not active:
         state.update(
@@ -658,7 +670,7 @@ async def _start_view_surprise(
             topic=selected.name,
             materials="", view_ids=[selected.id],
             practice_style="Deliver", view_context=views_context([selected]),
-            initial_question=f"What's your view on {selected.name}?",
+            initial_question=opening_question(selected),
             target_questions=preset.default_questions,
             model=chosen_model, surprise=True,
         ))
@@ -1203,10 +1215,10 @@ def _sparkline_svg(series: list[dict]) -> str:
     )
 
 
-def _render_views_quick_start(state: dict, refresh, app_state, unfinished=None) -> None:
+def _render_views_quick_start(state: dict, refresh, app_state, unfinished=None, kind: str = "view") -> None:
     if app_state is None:
         return
-    active = [view for view in app_state.topic_views if not view.archived]
+    active = [view for view in app_state.topic_views if not view.archived and view.kind == kind]
     if not active:
         return
     stats_by_view = view_practice_stats()
@@ -1358,9 +1370,18 @@ def _render_views_quick_start(state: dict, refresh, app_state, unfinished=None) 
             "gap:0.5rem; flex-wrap:wrap; margin-bottom:0.15rem;"
         ):
             with ui.column().style("gap:0.1rem;"):
-                ui.label("PRACTICE FROM · MY VIEWS").classes("interview-kicker")
-                ui.label("Pick a View, or hit Surprise Me.").classes("interview-meta")
-            style = ui.toggle(["Deliver", "Discuss", "Defend"], value="Deliver").props("no-caps")
+                if kind == "lesson":
+                    ui.label("PRACTICE FROM · LESSONS").classes("interview-kicker")
+                    ui.label(
+                        "Pick a Lesson: explain it, discuss it, or defend it against the counter-evidence."
+                    ).classes("interview-meta")
+                else:
+                    ui.label("PRACTICE FROM · MY VIEWS").classes("interview-kicker")
+                    ui.label("Pick a View, or hit Surprise Me.").classes("interview-meta")
+            style = ui.toggle(
+                list(_VIEW_STYLES), value=practice_pref("view_style", _VIEW_STYLES, "Deliver"),
+                on_change=lambda e: e.value and save_practice_pref("view_style", e.value),
+            ).props("no-caps")
 
         next_entries = [entry for entry in queue if entry["section"] == "next"]
         warm_entries = [entry for entry in queue if entry["section"] == "warm"]
@@ -1383,7 +1404,7 @@ def _render_views_quick_start(state: dict, refresh, app_state, unfinished=None) 
             never = len(active) - practiced
             with ui.element("div").classes("expand"):
                 with ui.expansion(
-                    f"Show all {len(active)} Views ({practiced} practiced · {never} never)"
+                    f"Show all {len(active)} {kind_label(kind, 'nouns')} ({practiced} practiced · {never} never)"
                 ).classes("w-full"):
                     for view in remaining:
                         render_row(board_entry(view))
@@ -1397,7 +1418,12 @@ def _render_view_setup(state: dict, refresh, app_state) -> None:
     style = setup.get("style", "Deliver")
     preset_key = f"view_{style.lower()}"
     preset = get_preset(preset_key)
-    active_views = [view for view in (app_state.topic_views if app_state else []) if not view.archived]
+    kind = views[0].kind
+    group = "LESSONS" if kind == "lesson" else "MY VIEWS"
+    active_views = [
+        view for view in (app_state.topic_views if app_state else [])
+        if not view.archived and view.kind == kind
+    ]
 
     def reshuffle() -> None:
         """Re-roll the surprise pick so a different View/topic is offered."""
@@ -1414,7 +1440,7 @@ def _render_view_setup(state: dict, refresh, app_state) -> None:
 
     with ui.element("div").classes("interview-card").style("border-color:var(--accent)"):
         ui.label(
-            "SURPRISE PICK · MY VIEWS" if setup.get("surprise") else f"{style.upper()} · MY VIEWS"
+            f"SURPRISE PICK · {group}" if setup.get("surprise") else f"{style.upper()} · {group}"
         ).classes("interview-kicker")
         ui.label(" + ".join(view.name for view in views)).style("font-size:1.15rem;font-weight:700;margin:.35rem 0")
         ui.label(
@@ -1445,7 +1471,7 @@ def _render_view_setup(state: dict, refresh, app_state) -> None:
                     materials="", view_ids=[view.id for view in views],
                     practice_style=style, view_context=views_context(views),
                     initial_question=(
-                        f"What's your view on {views[0].name}?" if len(views) == 1 else ""
+                        opening_question(views[0]) if len(views) == 1 else ""
                     ),
                     target_questions=(len(views) if style == "Deliver" else preset.default_questions),
                     model=chosen_model,

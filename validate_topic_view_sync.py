@@ -906,6 +906,109 @@ def test_disabled_sync_yields_empty_plan() -> None:
     print("PASS: disabled sync yields an empty plan and no-op apply")
 
 
+LESSON_MARKDOWN = """---
+view_id: lesson-1
+title: Momentum Crashes in Rebounds
+kind: lesson
+status: developing
+priority: normal
+archived: false
+tags:
+- lesson
+- trend
+created_at: '2026-12-25 12:00:00'
+updated_at: '2026-12-25 12:00:00'
+---
+
+# Momentum Crashes in Rebounds
+
+## Claim
+Momentum crashes cluster in sharp rebounds after bear markets.
+
+## Evidence
+1. **Losers rally hardest.** Past losers carry high beta after a bear market.
+   - Losers +163% vs winners +8% in Mar-May 2009 (Daniel & Moskowitz 2016, JFE)
+
+## Critiques
+Dynamic scaling needs a reliable bear-state flag.
+
+## Boundary Conditions
+Evidence is cross-sectional momentum, not time-series trend.
+
+## Implications
+- Cut momentum exposure when a bear state ends
+
+## Sources
+- Daniel, K. and Moskowitz, T. (2016). "Momentum Crashes." JFE.
+"""
+
+
+def test_lesson_notes_round_trip() -> None:
+    parsed = parse_topic_view(LESSON_MARKDOWN)
+    lesson = parsed.view
+    assert lesson.kind == "lesson"
+    assert lesson.bottom_line.startswith("Momentum crashes cluster")
+    assert lesson.points[0].title.startswith("**Losers rally hardest.**")
+    assert lesson.points[0].facts[0].text.endswith("(Daniel & Moskowitz 2016, JFE)")
+    assert lesson.counterargument == "Dynamic scaling needs a reliable bear-state flag."
+    assert lesson.changes_my_mind.startswith("Evidence is cross-sectional")
+    assert lesson.watch == ["Cut momentum exposure when a bear state ends"]
+    assert "lesson" in lesson.tags and "view" not in lesson.tags
+    assert not parsed.ambiguous
+
+    # Unchanged lesson re-renders byte-identically, foreign Sources section included.
+    assert render_topic_view(lesson, prior=parsed) == LESSON_MARKDOWN
+
+    # A fresh render uses lesson headings in lesson order and keeps kind/tag.
+    fresh = render_topic_view(lesson)
+    headings = re.findall(r"^## (.+)$", fresh, flags=re.MULTILINE)
+    assert headings == ["Claim", "Evidence", "Critiques", "Boundary Conditions", "Implications"]
+    assert re.search(r"^kind: lesson$", fresh, flags=re.MULTILINE)
+    assert re.search(r"^- lesson$", fresh, flags=re.MULTILINE)
+    assert not re.search(r"^- view$", fresh, flags=re.MULTILINE)
+    assert render_topic_view(parse_topic_view(fresh).view) == fresh
+
+    # Lesson headings are owned only in lesson notes; in a View note they stay foreign.
+    view_note = SAMPLE_MARKDOWN + "\n## Evidence\n\nMy own scratch notes.\n"
+    view_parsed = parse_topic_view(view_note)
+    assert view_parsed.view.kind == "view"
+    assert "why" in view_parsed.present and not view_parsed.ambiguous
+    assert "My own scratch notes." in render_topic_view(view_parsed.view, prior=view_parsed)
+
+    # Views render with no kind key, exactly as before lessons existed.
+    assert "kind:" not in render_topic_view(_rich_view())
+    print("PASS: lesson notes round-trip with lesson headings; View notes unchanged")
+
+
+def test_lesson_note_imports_as_lesson() -> None:
+    tmp_state = _temp_state_file()
+    _patch_state_file(tmp_state)
+    set_sync_enabled(True)
+
+    with tempfile.TemporaryDirectory() as vault:
+        vault_path = Path(vault)
+        state = AppState(topic_views=[])
+        note = vault_path / "Momentum Crashes in Rebounds.md"
+        note.write_text(LESSON_MARKDOWN, encoding="utf-8")
+        plan = plan_sync(state, vault_path)
+        assert [d.action for d in plan.decisions] == ["CREATE"]
+        apply_sync_plan(state, plan.decisions, {"lesson-1": "vault"}, vault_path)
+        assert state.topic_views[0].kind == "lesson"
+        assert note.read_text(encoding="utf-8") == LESSON_MARKDOWN
+        assert plan_sync(state, vault_path).decisions == []
+
+        state.topic_views[0].watch.append("Blend fast and slow signals")
+        state.topic_views[0].updated_at = _now_utc()
+        plan = plan_sync(state, vault_path)
+        assert [d.action for d in plan.decisions] == ["EXPORT"]
+        apply_sync_plan(state, plan.decisions, {"lesson-1": "app"}, vault_path)
+        written = note.read_text(encoding="utf-8")
+        assert "- Blend fast and slow signals" in written
+        assert "## Implications" in written and "## Watch" not in written
+        assert "## Sources" in written
+    print("PASS: lesson notes import as Lessons and export back under lesson headings")
+
+
 def main() -> None:
     print("Validating TopicView <-> Obsidian Markdown sync...\n")
     test_parse()
@@ -933,6 +1036,8 @@ def main() -> None:
     test_plan_create_from_vault_only_note()
     test_plan_idless_note_uses_path_key_without_touching_the_file()
     test_disabled_sync_yields_empty_plan()
+    test_lesson_notes_round_trip()
+    test_lesson_note_imports_as_lesson()
     print("\nAll validation scenarios passed.")
 
 

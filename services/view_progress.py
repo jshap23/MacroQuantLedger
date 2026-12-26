@@ -7,6 +7,7 @@ from typing import Iterable
 
 from models.interview import InterviewSession
 from models.schema import AppState, TopicView
+from services.view_levels import freshness_ratio
 from storage.interview_store import effective_rubric_id, trend_eligible
 
 ACTIVITY_CAP = 400
@@ -115,14 +116,26 @@ def _as_utc(moment: datetime) -> datetime:
     return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment
 
 
-DECK_LINKS = ("all", "stale", "shaky", "core")
+DECK_LINKS = ("all", "stale", "shaky", "core", "quick")
+QUICK_ROUND_SIZE = 5
+
+
+def quick_round(
+    views: list[TopicView], size: int = QUICK_ROUND_SIZE, now: datetime | None = None
+) -> list[TopicView]:
+    """A short deck: Views last rated Shaky or Blanked first, then the stalest; at most ``size``."""
+    def key(view: TopicView) -> tuple[bool, float]:
+        return view.practice.recall_last not in ("Shaky", "Blanked"), -freshness_ratio(view, now)
+
+    return sorted(views, key=key)[:size]
 
 
 def deck_for_link(views: list[TopicView], key: str) -> tuple[list[TopicView], str]:
     """Views and ordering for a ``?deck=<key>`` link; an unknown key selects nothing.
 
     ``all`` keeps the user's order, ``stale`` is the same Views stalest first,
-    ``shaky`` is those last rated Shaky or Blanked, and ``core`` is Core priority.
+    ``shaky`` is those last rated Shaky or Blanked, ``core`` is Core priority, and
+    ``quick`` is the short :func:`quick_round` deck.
     """
     key = (key or "").strip().lower()
     if key == "all":
@@ -133,4 +146,6 @@ def deck_for_link(views: list[TopicView], key: str) -> tuple[list[TopicView], st
         return [v for v in views if v.practice.recall_last in ("Shaky", "Blanked")], "listed"
     if key == "core":
         return [v for v in views if v.priority == "Core"], "listed"
+    if key == "quick":
+        return quick_round(views), "listed"
     return [], "listed"

@@ -20,7 +20,7 @@ from models.interview import (
     InterviewAnswer, InterviewDatabase, InterviewPostmortem, InterviewQuestion,
     InterviewSession,
 )
-from models.schema import TopicView, default_state
+from models.schema import TopicView, ViewFact, ViewPoint, default_state
 from services import interview_controller as controller
 from services.interview_controller import (
     EVAL_MAX_TOKENS,
@@ -1168,6 +1168,33 @@ def test_v3_view_context_exposes_its_age() -> None:
     print("PASS: V3 view_context reports when the View was last edited or confirmed")
 
 
+def test_lesson_context_and_opening() -> None:
+    from services.topic_views import opening_question, view_context
+
+    updated = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    lesson = TopicView(
+        id="l1", name="Momentum crashes in rebounds", kind="lesson",
+        bottom_line="Crashes cluster in rebounds.", counterargument="Needs a bear flag.",
+        changes_my_mind="Cross-sectional evidence only.", watch=["Cut exposure after bears"],
+        points=[ViewPoint(title="Losers rally", facts=[ViewFact(text="+163% in 2009 (DM 2016)")])],
+        updated_at=updated,
+    )
+    data = json.loads(view_context(lesson))
+    assert data["kind"] == "lesson" and data["claim"] == "Crashes cluster in rebounds."
+    assert data["evidence"][0]["facts"][0]["text"].endswith("(DM 2016)")
+    assert data["critiques"] == "Needs a bear flag."
+    assert data["boundary_conditions"] == "Cross-sectional evidence only."
+    assert data["implications"] == ["Cut exposure after bears"]
+    assert list(data)[-1] == "last_updated" and data["last_updated"] == "2026-12-01"
+    assert "out of date" in data["instruction"]
+    assert opening_question(lesson).startswith("Walk me through the lesson")
+
+    view = TopicView(id="v1", name="Term premium", bottom_line="Up.")
+    assert "kind" not in json.loads(view_context(view)), "View context is unchanged"
+    assert opening_question(view) == "What's your view on Term premium?"
+    print("PASS: Lesson context carries claim/evidence/critiques; View context and opener unchanged")
+
+
 def _fc_claim(**overrides) -> dict:
     claim = {
         "claim": "Core PCE was 2.9% in September.", "origin": "answer",
@@ -1777,6 +1804,7 @@ def main() -> None:
     test_v1_currency_note_sits_in_the_response_contract()
     test_v2_session_prompts_carry_the_note_only_for_view_sessions()
     test_v3_view_context_exposes_its_age()
+    test_lesson_context_and_opening()
     test_f1_claims_are_citation_gated()
     test_f2_result_is_cached_and_no_citations_is_retryable()
     test_f3_failures_record_missing_and_never_raise()

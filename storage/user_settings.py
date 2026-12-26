@@ -246,6 +246,25 @@ def save_interview_tts_model(value: str) -> None:
         _write(settings)
 
 
+def practice_pref(name: str, allowed: tuple[str, ...], default: str) -> str:
+    """Last-used Practice choice (e.g. View style); anything not in ``allowed`` gives ``default``."""
+    stored = load_user_settings().get("practice_last")
+    value = stored.get(name) if isinstance(stored, dict) else None
+    return value if value in allowed else default
+
+
+def save_practice_pref(name: str, value: str) -> None:
+    with _LOCK:
+        settings = load_user_settings()
+        stored = settings.get("practice_last")
+        stored = stored if isinstance(stored, dict) else {}
+        if stored.get(name) == value:
+            return
+        stored[name] = value
+        settings["practice_last"] = stored
+        _write(settings)
+
+
 DEFAULT_DEPRIORITIZED_SOURCES = ["arXiv q-fin"]
 
 

@@ -3,7 +3,7 @@ import json
 from datetime import datetime, timezone, date
 from pathlib import Path
 from nicegui import ui
-from models.schema import AppState, AssetView
+from models.schema import ASSET_GROUPS, AppState, AssetView
 from storage.persistence import save_state
 from components.status_bar import days_since, staleness_color
 from components.undo_toast import inject_undo_css, show_undo
@@ -52,11 +52,7 @@ def render_asset_views(state: AppState, save_indicator):
         save_state(state)
         save_indicator()
 
-    by_group = {
-        "l1":           [v for v in state.asset_views if v.group == "l1"],
-        "equities":     [v for v in state.asset_views if v.group == "equities"],
-        "fixed_income": [v for v in state.asset_views if v.group == "fixed_income"],
-    }
+    by_group = {key: [v for v in state.asset_views if v.group == key] for key, _ in ASSET_GROUPS}
 
     with ui.column().classes("w-full").style("gap:0;"):
 
@@ -77,6 +73,17 @@ def render_asset_views(state: AppState, save_indicator):
             with ui.column().style("flex:1; min-width:280px; gap:0;"):
                 _group_header("FIXED INCOME")
                 for av in by_group["fixed_income"]:
+                    _l2_row(av, save)
+
+        with ui.row().classes("w-full").style("gap:1rem; align-items:flex-start; flex-wrap:wrap; margin-top:1rem;"):
+            with ui.column().style("flex:1; min-width:280px; gap:0;"):
+                _group_header("COMMODITIES")
+                for av in by_group["commodities"]:
+                    _l2_row(av, save)
+
+            with ui.column().style("flex:1; min-width:280px; gap:0;"):
+                _group_header("LIQUID ALTS")
+                for av in by_group["liquid_alts"]:
                     _l2_row(av, save)
 
         # ── Conviction Tenure ─────────────────────────────────────────────────
@@ -365,15 +372,13 @@ def _render_tenure_table(state: AppState, save):
                     f"letter-spacing:0.12em; min-width:{width}; flex-shrink:0;"
                 )
 
-        by_group = {
-            "l1":           [v for v in state.asset_views if v.group == "l1"],
-            "equities":     [v for v in state.asset_views if v.group == "equities"],
-            "fixed_income": [v for v in state.asset_views if v.group == "fixed_income"],
-        }
+        by_group = {key: [v for v in state.asset_views if v.group == key] for key, _ in ASSET_GROUPS}
         for group_key, group_label in [
             ("l1", "L1 CROSS-ASSET"),
             ("equities", "EQUITIES"),
             ("fixed_income", "FIXED INCOME"),
+            ("commodities", "COMMODITIES"),
+            ("liquid_alts", "LIQUID ALTS"),
         ]:
             ui.label(group_label).style(
                 "font-size:0.58rem; font-weight:700; color:var(--text-muted); "

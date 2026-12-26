@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from models.schema import AppState, AssetView
+from models.schema import ASSET_GROUPS, AppState, AssetView
 
 
 def today_str() -> str:
@@ -27,9 +27,5 @@ def asset_groups(state: AppState) -> list[tuple[str, str, list[AssetView]]]:
     """Return (group_key, group_label, views) tuples in display order."""
     return [
         (key, label, [v for v in state.asset_views if v.group == key])
-        for key, label in [
-            ("l1", "Level 1 — Cross-Asset"),
-            ("equities", "Equities"),
-            ("fixed_income", "Fixed Income"),
-        ]
+        for key, label in ASSET_GROUPS
     ]

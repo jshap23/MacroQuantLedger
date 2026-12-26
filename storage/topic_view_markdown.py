@@ -40,6 +40,32 @@ CANONICAL_HEADINGS = {
     "what changes my mind": "What Changes My Mind",
 }
 
+# Lesson notes (frontmatter `kind: lesson`) use their own headings for the same owned
+# sections. The aliases apply only to lesson notes, so a View note's own "## Evidence"
+# or "## Implications" heading stays foreign content.
+LESSON_HEADINGS = {
+    "my view": "Claim",
+    "why": "Evidence",
+    "watch": "Implications",
+    "counterargument": "Critiques",
+    "what changes my mind": "Boundary Conditions",
+}
+_LESSON_ALIASES = {label.lower(): name for name, label in LESSON_HEADINGS.items()}
+
+_SECTION_ORDER = {
+    "view": ("my view", "why", "watch", "counterargument", "what changes my mind"),
+    "lesson": ("my view", "why", "counterargument", "what changes my mind", "watch"),
+}
+_OPTIONAL_SECTIONS = ("counterargument", "what changes my mind")
+
+
+def _heading(name: str, kind: str) -> str:
+    return (LESSON_HEADINGS if kind == "lesson" else CANONICAL_HEADINGS)[name]
+
+
+def _note_kind(frontmatter: dict[str, Any]) -> str:
+    return "lesson" if str(frontmatter.get("kind") or "").strip().lower() == "lesson" else "view"
+
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _WHY_ITEM_RE = re.compile(r"^(\d+)\.\s+(.*)$")
 _FACT_RE = re.compile(r"^\s+[-*]\s+(.*)$")
@@ -129,9 +155,13 @@ def _extract_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     return (frontmatter if isinstance(frontmatter, dict) else {}), body
 
 
-def _classify(heading_text: str) -> str | None:
+def _classify(heading_text: str, kind: str = "view") -> str | None:
     key = heading_text.strip().lower()
-    return key if key in CANONICAL_HEADINGS else None
+    if key in CANONICAL_HEADINGS:
+        return key
+    if kind == "lesson":
+        return _LESSON_ALIASES.get(key)
+    return None
 
 
 def _parse_why(content: str) -> list[ViewPoint]:
@@ -170,6 +200,7 @@ def parse_topic_view(text: str, file_path: Path | None = None) -> MarkdownTopicV
     view_id = str(frontmatter.get("view_id") or frontmatter.get("id") or "").strip()
     if not view_id:
         view_id = _uuid()
+    kind = _note_kind(frontmatter)
 
     blocks: list[dict] = []
     present: set[str] = set()
@@ -200,7 +231,7 @@ def parse_topic_view(text: str, file_path: Path | None = None) -> MarkdownTopicV
             title = head[1].strip()
             blocks.append({"head": None, "owned": "__h1__", "lines": lines})
             continue
-        owned = _classify(head[1])
+        owned = _classify(head[1], kind)
         if owned:
             present.add(owned)
             owned_counts[owned] = owned_counts.get(owned, 0) + 1
@@ -211,7 +242,7 @@ def parse_topic_view(text: str, file_path: Path | None = None) -> MarkdownTopicV
         })
 
     ambiguous = sorted(
-        CANONICAL_HEADINGS[name] for name, count in owned_counts.items() if count > 1
+        _heading(name, kind) for name, count in owned_counts.items() if count > 1
     )
 
     if not title:
@@ -224,12 +255,13 @@ def parse_topic_view(text: str, file_path: Path | None = None) -> MarkdownTopicV
         return ""
 
     tags = _format_tags(frontmatter.get("tags"))
-    if "view" not in [t.lower() for t in tags]:
-        tags.append("view")
+    if kind not in [t.lower() for t in tags]:
+        tags.append(kind)
 
     view = TopicView(
         id=view_id,
-        name=title or "Untitled View",
+        name=title or ("Untitled Lesson" if kind == "lesson" else "Untitled View"),
+        kind=kind,
         bottom_line=_parse_free_text(section_text("my view")),
         points=_parse_why(section_text("why")),
         watch=_parse_watch(section_text("watch")),
@@ -286,15 +318,20 @@ def render_topic_view(
 ) -> str:
     fm = dict(prior.frontmatter) if prior is not None else dict(frontmatter or {})
 
+    kind = view.kind
     fm.pop("type", None)
     fm["view_id"] = view.id
     fm["title"] = view.name
+    if kind == "lesson":
+        fm["kind"] = "lesson"
+    elif _note_kind(fm) == "lesson":
+        fm.pop("kind", None)
     fm["status"] = str(view.status).lower()
     fm["priority"] = str(view.priority).lower().replace(" ", "_")
     fm["archived"] = bool(view.archived)
     tags = _format_tags(view.tags)
-    if "view" not in [t.lower() for t in tags]:
-        tags.append("view")
+    if kind not in [t.lower() for t in tags]:
+        tags.append(kind)
     fm["tags"] = tags
     fm["created_at"] = _format_timestamp(view.created_at)
     fm["updated_at"] = _format_timestamp(view.updated_at)
@@ -303,20 +340,18 @@ def render_topic_view(
 
     lines: list[str] = ["---", yaml_text.rstrip(), "---", ""]
 
+    order = _SECTION_ORDER.get(kind, _SECTION_ORDER["view"])
     blocks = prior.blocks if prior is not None else None
     if not blocks:
         lines.append(f"# {view.name}")
         lines.append("")
-        for name in ("my view", "why", "watch"):
-            lines.append(f"## {CANONICAL_HEADINGS[name]}")
-            lines.extend(_owned_content(name, view))
-            lines.append("")
-        for name in ("counterargument", "what changes my mind"):
+        for name in order:
             content = _owned_content(name, view)
-            if any(part.strip() for part in content):
-                lines.append(f"## {CANONICAL_HEADINGS[name]}")
-                lines.extend(content)
-                lines.append("")
+            if name in _OPTIONAL_SECTIONS and not any(part.strip() for part in content):
+                continue
+            lines.append(f"## {_heading(name, kind)}")
+            lines.extend(content)
+            lines.append("")
     else:
         owned_seen: set[str] = set()
         for block in blocks:
@@ -345,13 +380,13 @@ def render_topic_view(
             else:
                 lines.append(block["head"])
                 lines.extend(block["lines"])
-        for name in ("my view", "why", "watch", "counterargument", "what changes my mind"):
+        for name in order:
             if name in emitted:
                 continue
             content = _owned_content(name, view)
-            if name in ("counterargument", "what changes my mind") and not any(p.strip() for p in content):
+            if name in _OPTIONAL_SECTIONS and not any(p.strip() for p in content):
                 continue
-            lines.append(f"## {CANONICAL_HEADINGS[name]}")
+            lines.append(f"## {_heading(name, kind)}")
             lines.extend(content)
             lines.append("")
 

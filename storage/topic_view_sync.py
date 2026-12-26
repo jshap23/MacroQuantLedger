@@ -312,6 +312,7 @@ def _apply_vault_to_view(view: TopicView, parsed: MarkdownTopicView) -> None:
     so app-only metadata (fact source/as_of/note) survives."""
     src = parsed.view
     view.name = src.name
+    view.kind = src.kind
     if "my view" in parsed.present:
         view.bottom_line = src.bottom_line
     if "why" in parsed.present:

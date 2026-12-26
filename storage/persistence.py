@@ -61,6 +61,13 @@ def _migrate(state: AppState) -> AppState:
         state.asset_views = [v.model_copy() for v in DEFAULT_ASSET_VIEWS]
         changed = True
 
+    # Add asset rows introduced after the state was created (e.g. commodities, liquid alts).
+    known_assets = {av.id for av in state.asset_views}
+    for default in DEFAULT_ASSET_VIEWS:
+        if default.id not in known_assets:
+            state.asset_views.append(default.model_copy())
+            changed = True
+
     # Migrate asset_view directions from old Bullish/Neutral/Bearish to 1-5 score
     valid_scores = {"1", "2", "3", "4", "5", "—"}
     for av in state.asset_views:

@@ -36,7 +36,7 @@ from storage.user_settings import (
 from storage.topic_view_sync import sync_is_enabled, set_sync_enabled
 import config as app_config
 from services import llm_polish
-from services.interview_llm import available as interview_llm_available
+from services.interview_llm import available as interview_llm_available, model_choices
 from services.interview_speech import register_interview_speech_routes
 from services.interview_tts import register_interview_tts_routes
 from services.session_cleanup import STALE_DAYS, abandon_stale_sessions, stale_active_sessions
@@ -439,11 +439,6 @@ body.light-mode .live-dot {
     }
 }
 
-/* ── Top of Mind strip ── */
-.today-top-of-mind { width:100%; display:flex; align-items:flex-start; gap:0.65rem; padding:0.45rem 0.55rem; margin-bottom:0.45rem; border:1px solid var(--border); border-radius:6px; background:var(--bg-card); }
-.today-top-of-mind-label { color:var(--accent) !important; font:700 0.6rem var(--font-data) !important; letter-spacing:0.12em; padding-top:0.45rem; }
-.today-top-of-mind-input { flex:1; min-width:0; }
-.today-top-of-mind-input textarea { min-height:96px !important; height:auto !important; padding:0.4rem 0.55rem !important; line-height:1.35 !important; resize:vertical !important; }
 .export-btn {
     background: var(--accent) !important;
     color: #fff !important;
@@ -778,16 +773,23 @@ def index(deck: str = ""):
                         password_toggle_button=True,
                     ).classes("w-full dark-input").style("margin-top:0.5rem")
 
-                    or_model_input = ui.input(
-                        value=load_user_settings().get("openrouter_model") or "",
-                        label="OpenRouter model",
-                        placeholder=f"default: {app_config.OPENROUTER_MODEL_DEFAULT}",
-                    ).classes("w-full dark-input").style("margin-top:0.5rem")
-                    og_model_input = ui.input(
-                        value=load_user_settings().get("opencode_go_model") or "",
-                        label="OpenCode Go model",
-                        placeholder=f"default: {app_config.OPENCODE_GO_MODEL_DEFAULT}",
-                    ).classes("w-full dark-input").style("margin-top:0.5rem")
+                    def _model_select(provider: str, key: str, label: str, default: str):
+                        # Curated list plus any saved custom slug; typing a new slug adds it.
+                        stored = load_user_settings().get(key) or None
+                        options = list(dict.fromkeys([*model_choices(provider), *([stored] if stored else [])]))
+                        return ui.select(
+                            options, value=stored, label=f"{label} (blank = {default})",
+                            with_input=True, new_value_mode="add-unique", clearable=True,
+                        ).classes("w-full dark-input").style("margin-top:0.5rem")
+
+                    or_model_input = _model_select(
+                        app_config.LLM_PROVIDER_OPENROUTER, "openrouter_model",
+                        "OpenRouter model", app_config.OPENROUTER_MODEL_DEFAULT,
+                    )
+                    og_model_input = _model_select(
+                        app_config.LLM_PROVIDER_OPENCODE_GO, "opencode_go_model",
+                        "OpenCode Go model", app_config.OPENCODE_GO_MODEL_DEFAULT,
+                    )
 
                     test_status = ui.label("").style(
                         "font-size:0.72rem; color:var(--text-muted); min-height:1rem; margin-top:0.4rem;"

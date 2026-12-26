@@ -39,7 +39,14 @@ from services.interview_llm import (
 )
 from services.interview_prompts import get_preset
 from services.interview_speech import speech_bias_context, speech_runtime_available
-from services.topic_views import RECALL_RATINGS, split_point, views_context
+from services.topic_views import (
+    MANAGED_TAGS,
+    RECALL_RATINGS,
+    kind_label,
+    opening_question,
+    split_point,
+    views_context,
+)
 from services.view_progress import (
     activity_dates,
     is_personal_best,
@@ -208,8 +215,13 @@ def _new_stats() -> dict:
     }
 
 
+def _deck_noun(views: list[TopicView]) -> str:
+    return "Lesson" if views and all(v.kind == "lesson" for v in views) else "View"
+
+
 def start_deck(local: dict, views: list[TopicView], order: str = "listed") -> None:
     local["deck"] = {
+        "noun": _deck_noun(views),
         "base": [v.id for v in views],
         "ids": _ordered_ids(views, order),
         "i": 0,
@@ -225,16 +237,17 @@ def start_deck(local: dict, views: list[TopicView], order: str = "listed") -> No
 
 
 def open_deck_picker(local: dict, views: list[TopicView], refresh) -> None:
-    """Choose which of the currently listed Views to flip through."""
+    """Choose which of the currently listed Views (or Lessons) to flip through."""
+    nouns = _deck_noun(views) + "s"
     if not views:
-        ui.notify("There are no Views to flip through.", type="warning")
+        ui.notify(f"There are no {nouns} to flip through.", type="warning")
         return
-    groups = [(f"All listed Views ({len(views)})", views)]
+    groups = [(f"All listed {nouns} ({len(views)})", views)]
     core = [v for v in views if v.priority == "Core"]
     shaky = [v for v in views if v.practice.recall_last in ("Shaky", "Blanked")]
     groups.append((f"Core only ({len(core)})", core))
     groups.append((f"Shaky or blanked last time ({len(shaky)})", shaky))
-    for tag in sorted({t for v in views for t in v.tags if t != "view"}):
+    for tag in sorted({t for v in views for t in v.tags if t not in MANAGED_TAGS}):
         tagged = [v for v in views if tag in v.tags]
         groups.append((f"Tagged {tag} ({len(tagged)})", tagged))
 
@@ -243,7 +256,7 @@ def open_deck_picker(local: dict, views: list[TopicView], refresh) -> None:
         ui.card().classes("tv-section").style("min-width:min(420px,92vw)"),
     ):
         ui.label("FLIP THROUGH").classes("section-header")
-        ui.label("Which Views?").classes("tv-meta")
+        ui.label(f"Which {nouns}?").classes("tv-meta")
 
         def choose(subset: list[TopicView]) -> None:
             dialog.close()
@@ -287,7 +300,7 @@ def _plural(count: int, singular: str, plural: str | None = None) -> str:
 def summary_line(deck: dict, streak: int = 0) -> str:
     """One-line recap of a finished pass."""
     stats = deck["stats"]
-    parts = [_plural(len(deck["base"]), "View")]
+    parts = [_plural(len(deck["base"]), deck.get("noun", "View"))]
     if stats["confirmed"]:
         parts.append(f"{len(stats['confirmed'])} confirmed")
     if stats["edited"]:
@@ -314,6 +327,7 @@ def summary_line(deck: dict, streak: int = 0) -> str:
 
 def render_deck(state: AppState, local: dict, persist, refresh) -> None:
     deck = local["deck"]
+    back_label = f"All {deck.get('noun', 'View')}s"
     by_id = {v.id: v for v in state.topic_views if not v.archived}
     deck["ids"] = [i for i in deck["ids"] if i in by_id]
     if deck["ids"]:
@@ -360,7 +374,7 @@ def render_deck(state: AppState, local: dict, persist, refresh) -> None:
         with ui.row().style(
             "width:100%;justify-content:space-between;align-items:center;gap:.65rem;flex-wrap:wrap"
         ):
-            ui.button("All Views", icon="arrow_back", on_click=leave).classes(
+            ui.button(back_label, icon="arrow_back", on_click=leave).classes(
                 "cancel-btn"
             )
             if not deck["done"]:
@@ -385,7 +399,7 @@ def render_deck(state: AppState, local: dict, persist, refresh) -> None:
 
         if not deck["ids"]:
             with ui.element("div").classes("tv-empty").style("margin-top:1rem"):
-                ui.label("No Views to flip through.").style("font-weight:700")
+                ui.label(f"No {deck.get('noun', 'View')}s to flip through.").style("font-weight:700")
             return
 
         view = by_id[deck["ids"][deck["i"]]]
@@ -528,7 +542,9 @@ def render_deck(state: AppState, local: dict, persist, refresh) -> None:
                         with (
                             ui.button("Still holds", icon="check", on_click=still_holds)
                             .classes("submit-btn")
-                            .tooltip("Confirm this View as current without editing it")
+                            .tooltip(
+                                f"Confirm this {kind_label(view.kind, 'noun')} as current without editing it"
+                            )
                         ):
                             ui.label("H").classes("vd-kbd")
                         with ui.button(
@@ -549,11 +565,9 @@ def render_deck(state: AppState, local: dict, persist, refresh) -> None:
                 content_slot.clear()
                 with content_slot:
                     if recall_mode and not deck["revealed"]:
-                        ui.label(f"What's your view on {view.name}?").classes(
-                            "vd-prompt"
-                        )
+                        ui.label(opening_question(view)).classes("vd-prompt")
                         ui.label(
-                            f"{_plural(len([p for p in view.points if p.title.strip()]), 'point')} · "
+                            f"{_plural(len([p for p in view.points if p.title.strip()]), kind_label(view.kind, 'point'))} · "
                             "say it out loud first, then reveal"
                         ).classes("tv-meta")
                         return
@@ -616,9 +630,10 @@ def render_deck(state: AppState, local: dict, persist, refresh) -> None:
 
 def _render_content(view: TopicView) -> None:
     """Bottom line, then each point's claim with the detail and facts folded under it."""
-    ui.markdown(view.bottom_line or "*Bottom line not developed yet.*").classes(
-        "vd-md vd-bottom"
-    )
+    kind = view.kind
+    ui.markdown(
+        view.bottom_line or f"*{kind_label(kind, 'bottom_line')} not developed yet.*"
+    ).classes("vd-md vd-bottom")
     shown = 0
     for point in view.points:
         facts = [fact for fact in point.facts if fact.text.strip()]
@@ -638,12 +653,16 @@ def _render_content(view: TopicView) -> None:
                     for fact in facts:
                         ui.label(f"• {fact.text}").classes("vd-fact")
     extras = [
-        ("Counterargument", view.counterargument),
-        ("What changes my mind", view.changes_my_mind),
+        (kind_label(kind, "counterargument"), view.counterargument),
+        (kind_label(kind, "changes_my_mind"), view.changes_my_mind),
     ]
+    if kind == "lesson":
+        extras.append(
+            (kind_label(kind, "watch"), "\n".join(f"- {item}" for item in view.watch))
+        )
     if any(text.strip() for _, text in extras):
         with (
-            ui.expansion("Counterargument & what changes my mind")
+            ui.expansion(" & ".join(label for label, _ in extras).capitalize())
             .classes("w-full")
             .style("margin-top:.4rem")
         ):
@@ -687,7 +706,7 @@ def _render_summary(
                 "flat no-caps"
             )
             ui.button(
-                "All Views",
+                f"All {deck.get('noun', 'View')}s",
                 icon="arrow_back",
                 on_click=lambda: (local.update(deck=None), refresh()),
             ).props("flat no-caps")
@@ -705,30 +724,31 @@ async def _open_editor(local: dict, view: TopicView, deck: dict, refresh) -> Non
 def _quick_edit(view: TopicView, persist, toggle_panel, refresh, on_saved) -> None:
     with ui.element("div").classes("vd-panel"):
         ui.label("QUICK EDIT").classes("section-header")
+        kind = view.kind
         bottom = (
-            ui.textarea(label="Bottom line", value=view.bottom_line)
+            ui.textarea(label=kind_label(kind, "bottom_line"), value=view.bottom_line)
             .classes("w-full dark-input tv-edit")
             .props("autogrow")
         )
         counter = (
-            ui.textarea(label="Counterargument", value=view.counterargument)
+            ui.textarea(label=kind_label(kind, "counterargument"), value=view.counterargument)
             .classes("w-full dark-input tv-edit")
             .props("autogrow")
         )
         mind = (
-            ui.textarea(label="What changes my mind", value=view.changes_my_mind)
+            ui.textarea(label=kind_label(kind, "changes_my_mind"), value=view.changes_my_mind)
             .classes("w-full dark-input tv-edit")
             .props("autogrow")
         )
-        ui.label("POINTS · add a fact (dated today)").classes("tv-meta").style(
-            "font-weight:700;margin-top:.6rem"
-        )
+        ui.label(
+            f"{kind_label(kind, 'points').upper()} · add a fact (dated today)"
+        ).classes("tv-meta").style("font-weight:700;margin-top:.6rem")
         rows = []
         for index, point in enumerate(view.points, 1):
             with ui.element("div").style("margin-top:.4rem;width:100%"):
-                title = ui.input(label=f"Point {index}", value=point.title).classes(
-                    "w-full dark-input"
-                )
+                title = ui.input(
+                    label=f"{kind_label(kind, 'point').capitalize()} {index}", value=point.title
+                ).classes("w-full dark-input")
                 fact = ui.input(placeholder="+ new supporting fact").classes(
                     "w-full dark-input"
                 )
@@ -805,14 +825,16 @@ def _say_panel(
 
     with ui.element("div").classes("vd-panel"):
         ui.label("SAY IT").classes("section-header")
-        ui.label(f"What's your view on {view.name}?").classes("vd-question")
+        ui.label(opening_question(view)).classes("vd-question")
         form = ui.element("div").style("width:100%")
         result_box = ui.element("div").style("width:100%")
 
         with form:
             answer = (
                 ui.textarea(
-                    placeholder="Say it out loud or type it. Bottom line first."
+                    placeholder=(
+                        f"Say it out loud or type it. {kind_label(view.kind, 'bottom_line')} first."
+                    )
                 )
                 .classes("w-full dark-input tv-edit")
                 .props("autogrow")
@@ -933,7 +955,7 @@ def _say_panel(
                                 view_ids=[view.id],
                                 practice_style="Deliver",
                                 view_context=views_context([view]),
-                                initial_question=f"What's your view on {view.name}?",
+                                initial_question=opening_question(view),
                                 target_questions=preset.default_questions,
                                 model=preferred_model() or grader_model(),
                             )

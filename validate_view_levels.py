@@ -16,7 +16,7 @@ from services.topic_views import RECALL_RATINGS, split_point
 from services.session_cleanup import stale_active_sessions
 from services.view_progress import (
     ACTIVITY_CAP, activity_dates, band_index, deck_for_link, is_personal_best, note_activity,
-    weekly_streak,
+    quick_round, weekly_streak,
 )
 from services.view_levels import (
     confirmed_at,
@@ -377,6 +377,21 @@ def main() -> int:
     check("a filter with no matches is empty", deck_for_link([plain_view], "shaky")[0] == [])
     check("the returned list is a copy", deck_for_link(pool, "all")[0] is not pool)
 
+    # Quick round: Shaky/Blanked first, then the stalest, capped at five.
+    for age, view in zip((3, 40, 10, 90, 200), pool):
+        view.updated_at = NOW - timedelta(days=age)
+    fresh_extra = [make_view() for _ in range(3)]
+    for view in fresh_extra:
+        view.updated_at = NOW
+    quick = quick_round(pool + fresh_extra, now=NOW)
+    check("quick round is capped at five", len(quick) == 5)
+    check("quick round leads with Shaky/Blanked, stalest first",
+          quick[:2] == [shaky_view, blank_view])
+    check("quick round then takes the stalest of the rest",
+          quick[2:] == [nailed_view, plain_view, core_view])
+    check("quick round on a short list keeps everything", len(quick_round([plain_view], now=NOW)) == 1)
+    check("quick round link uses the same pick", deck_for_link(pool, "quick")[0][:2] == [shaky_view, blank_view])
+
     # Stale unfinished sessions: only active sessions older than the cutoff.
     def raw_session(status: str, days_old: int) -> InterviewSession:
         return InterviewSession(mode="Discussion", topic="V", status=status,
@@ -399,6 +414,7 @@ def main() -> int:
     check("a bare --deck means all", launch.parse_args(["--deck"]).deck == "all")
     check("--deck shaky is passed through", launch.parse_args(["--deck", "shaky"]).deck == "shaky")
     check("the deck URL carries the query", launch.build_url("shaky") == launch.URL + "/?deck=shaky")
+    check("--deck quick is accepted", launch.parse_args(["--deck", "quick"]).deck == "quick")
     try:
         launch.parse_args(["--deck", "bogus"])
         rejected = False

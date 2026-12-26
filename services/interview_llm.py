@@ -37,26 +37,31 @@ class InterviewOutputError(RuntimeError):
     content could not be turned into a valid evaluation, so nothing is saved.
     """
 
+# Each OpenRouter entry was smoke-tested with the app's own call shape (reasoning
+# disabled, JSON mode, 450-token budget). qwen/qwen4-max is left out: none of its
+# endpoints offer zero data retention, which this account requires.
 INTERVIEW_MODELS_OPENROUTER = [
+    "z-ai/glm-5.4",
     "z-ai/glm-5.3",
     "deepseek/deepseek-v4.1-flash",
-    "openai/gpt-5.6-luna",
     "deepseek/deepseek-v4-pro-0813",
-    "tencent/hy4-preview",
-    "xiaomi/mimo-v2.5",
-    "moonshotai/kimi-k3",
+    "moonshotai/kimi-k3.1-pro",
 ]
 
 INTERVIEW_MODELS_OPENCODE_GO = [
+    "glm-5.4",
+    "glm-5.3",
     "deepseek-v4.1-flash",
     "deepseek-v4-pro",
-    "kimi-k3",
-    "glm-5.1",
-    "glm-5.2",
-    "glm-5.3",
-    "hy4-preview",
-    "mimo-v2.5",
+    "kimi-k3.1-pro",
 ]
+
+
+def model_choices(provider: str) -> list[str]:
+    """The curated chat-model list for a provider (Practice picker and Settings)."""
+    if provider == app_config.LLM_PROVIDER_OPENCODE_GO:
+        return list(INTERVIEW_MODELS_OPENCODE_GO)
+    return list(INTERVIEW_MODELS_OPENROUTER)
 
 
 @dataclass

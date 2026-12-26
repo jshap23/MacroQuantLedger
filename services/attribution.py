@@ -36,6 +36,13 @@ ASSET_BENCH: dict[str, Optional[str]] = {
     "fi_lev":       "HYG",
     "fi_global":    "BNDX",
     "fi_em":        "EMB",
+    "cm_broad":     "DBC",
+    "cm_gold":      "GLD",
+    "cm_energy":    "DBE",
+    "cm_metals":    "DBB",
+    "alt_mf":       "DBMF",
+    "alt_multi":    "QAI",
+    "alt_merger":   "MNA",
 }
 
 # Macro view id → primary FRED indicator id (for directional attribution)
